@@ -509,6 +509,9 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,cards,card
 
   const allIn=rows.reduce((s,r)=>s+r.totalIn,0),allExp=rows.reduce((s,r)=>s+r.expenses,0),allSav=rows.reduce((s,r)=>s+r.savings,0);
   const allGT=Object.values(goalSaved).reduce((s,v)=>s+cur(v),0);
+  const notPreTax=id=>!goalsConfig.find(g=>String(g.id)===id)?.preTax;
+  const allGTSaved=Object.entries(goalSaved).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0);
+  const allGTTarget=Object.entries(goalTargets).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0);
   const latest=rows[rows.length-1],prev=rows.length>1?rows[rows.length-2]:null;
   const lastBal=latest?.balance||0,nw=allGT+Math.max(0,lastBal);
   const avgIn=rows.length?allIn/rows.length:0,avgExp=rows.length?allExp/rows.length:0,avgSav=rows.length?allSav/rows.length:0;
@@ -613,7 +616,7 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,cards,card
       return mk('D',[clean(g.label),g.type,usd(target),usd(saved),usd(rem),`${target>0?Math.round((saved/target)*100):0}%`,usd(pace)+'/mo',proj]);
     }),
     B(),
-    mk('TOT',['ALL GOALS','',usd(Object.values(goalTargets).reduce((s,v)=>s+cur(v),0)),usd(allGT),usd(Math.max(0,Object.values(goalTargets).reduce((s,v)=>s+cur(v),0)-allGT)),pct(allGT,Object.values(goalTargets).reduce((s,v)=>s+cur(v),0)),usd(goalsConfig.reduce((s,g)=>s+g.monthly,0))+'/mo',''])
+    mk('TOT',['ALL GOALS','',usd(allGTTarget),usd(allGTSaved),usd(Math.max(0,allGTTarget-allGTSaved)),pct(allGTSaved,allGTTarget),usd(goalsConfig.reduce((s,g)=>s+g.monthly,0))+'/mo',''])
   ];
 
   // ── SHEET 5: Financial Summary ──────────────────────────────
@@ -693,6 +696,9 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, cards, car
 
   const allIn=r2(mRows.reduce((s,r)=>s+r.totalIn,0)), allExp=r2(mRows.reduce((s,r)=>s+r.expenses,0)), allSav=r2(mRows.reduce((s,r)=>s+r.savings,0));
   const allGT=r2(Object.values(goalSaved).reduce((s,v)=>s+cur(v),0));
+  const notPreTax=id=>!goalsConfig.find(g=>String(g.id)===id)?.preTax;
+  const allGTSaved=r2(Object.entries(goalSaved).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0));
+  const allGTTarget=r2(Object.entries(goalTargets).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0));
   const latest=mRows[mRows.length-1], prev=mRows.length>1?mRows[mRows.length-2]:null;
   const lastBal=r2(latest?.balance||0), nw=r2(allGT+Math.max(0,lastBal));
   const avgIn=mRows.length?r2(allIn/mRows.length):0, avgExp=mRows.length?r2(allExp/mRows.length):0, avgSav=mRows.length?r2(allSav/mRows.length):0;
@@ -843,9 +849,8 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, cards, car
       sparkBar(prog, g.color, '#f3f4f6'), goalStatus, ''
     ],12));
   });
-  const totalTarget=r2(Object.values(goalTargets).reduce((s,v)=>s+cur(v),0));
-  const totalProg=totalTarget>0?allGT/totalTarget:0;
-  d.push(pad(['ALL GOALS', '', totalTarget, allGT, r2(Math.max(0,totalTarget-allGT)), Math.round(totalProg*100)+'%', r2(goalsConfig.reduce((s,g)=>s+g.monthly,0)), '', '',
+  const totalProg=allGTTarget>0?allGTSaved/allGTTarget:0;
+  d.push(pad(['ALL GOALS', '', allGTTarget, allGTSaved, r2(Math.max(0,allGTTarget-allGTSaved)), Math.round(totalProg*100)+'%', r2(goalsConfig.reduce((s,g)=>s+g.monthly,0)), '', '',
     sparkBar(totalProg,'#3b82f6','#f3f4f6'), totalProg>=1?'COMPLETE':'IN PROGRESS', ''
   ],12));
   E();
@@ -1029,6 +1034,9 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, card
   const allExp  =rows.reduce((s,r)=>s+r.expenses,0);
   const allSav  =rows.reduce((s,r)=>s+r.savings,0);
   const allGT   =Object.values(goalSaved).reduce((s,v)=>s+cur(v),0);
+  const notPreTax=id=>!goalsConfig.find(g=>String(g.id)===id)?.preTax;
+  const allGTSaved=Object.entries(goalSaved).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0);
+  const allGTTarget=Object.entries(goalTargets).filter(([id])=>notPreTax(id)).reduce((s,[,v])=>s+cur(v),0);
   const latest  =rows[rows.length-1];
   const prev    =rows.length>1?rows[rows.length-2]:null;
   const lastBal =latest?.balance||0;
@@ -1274,8 +1282,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, card
     dataRow(ws4,[clean(g.label),g.type,usd(target),usd(saved),usd(rem),`${prog}%`,usd(pace),projDate],
       [DARK,DIM,GREEN,PURP,rem>0?RED:GREEN,prog>=100?GREEN:TEAL,BLUE,AMB],idx);
   });
-  const totalTarget=Object.values(goalTargets).reduce((s,v)=>s+cur(v),0);
-  totRow(ws4,['ALL GOALS','',usd(totalTarget),usd(allGT),usd(Math.max(0,totalTarget-allGT)),pct(allGT,totalTarget),usd(goalsConfig.reduce((s,g)=>s+g.monthly,0)),''],
+  totRow(ws4,['ALL GOALS','',usd(allGTTarget),usd(allGTSaved),usd(Math.max(0,allGTTarget-allGTSaved)),pct(allGTSaved,allGTTarget),usd(goalsConfig.reduce((s,g)=>s+g.monthly,0)),''],
     [NAV,DIM,GREEN,PURP,RED,TEAL,BLUE,DIM]);
 
   // ════════════════════════════════════════════════════════
