@@ -106,7 +106,7 @@ function DonutChart({income, spent, saved, size=200}) {
 }
 
 // ── CASH FLOW CHART ───────────────────────────────────────────
-function CashFlowChart({months, sortedKeys}) {
+function CashFlowChart({months, sortedKeys, cards}) {
   const T = useT();
   if (sortedKeys.length < 2) return (
     <div style={{padding:"24px 16px", textAlign:"center", color:T.muted, fontSize:12}}>
@@ -119,8 +119,7 @@ function CashFlowChart({months, sortedKeys}) {
   const data = chartMonths.map(k => {
     const m = months[k];
     const income  = m.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0)+(parseFloat(m.commission?.amount)||0);
-    const expenses = (m.amex?.paid?(parseFloat(m.amex?.statementBalance)||0):0)
-                   + (m.boa?.paid?(parseFloat(m.boa?.statementBalance)||0):0)
+    const expenses = cardsPaidTotal(m, cards)
                    + m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0)
                    + (m.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
     const gc = Object.values(m.goalContributions||{}).reduce((s,v)=>s+v,0);
@@ -253,6 +252,14 @@ const DEF_AMEX = [
 const DEF_BOA = [
   {id:9,label:"Six Flags",amount:25.98},{id:10,label:"The Gym",amount:30.00},{id:11,label:"Shopify",amount:39.00},
 ];
+const DEF_CARDS = [
+  {id:"amex",  name:"American Express",       icon:"💳", color:"#5B8FFF", due:"4th"},
+  {id:"boa",   name:"Bank of America",        icon:"🏦", color:"#F59E0B", due:"17th"},
+  {id:"chase-sapphire-preferred", name:"Chase Sapphire Preferred", icon:"💎", color:"#7C3AED", due:""},
+];
+const DEF_CARD_SUBS = {amex:DEF_AMEX, boa:DEF_BOA, "chase-sapphire-preferred":[]};
+const CARD_COLORS = ["#5B8FFF","#F59E0B","#7C3AED","#22C55E","#EC4899","#06B6D4","#F43F5E","#84CC16","#F97316","#14B8A6"];
+const CARD_ICONS  = ["💳","🏦","💎","🏧","💰","🪙","🌐","🛍️"];
 const DEF_GOALS = [
   {id:1,label:"Savings",target:600,color:"#FF6B6B",icon:"🛡️",monthly:100,type:"foundation"},
   {id:3,label:"401(k) Match",target:2340,color:"#3B82F6",icon:"📈",monthly:91,type:"foundation",preTax:true},
@@ -266,18 +273,19 @@ const GOAL_COLORS  = ["#FF6B6B","#3B82F6","#8B5CF6","#F43F5E","#10B981","#F59E0B
 const GOAL_ICONS   = ["🛡️","📈","💜","🔥","🏠","🚗","💰","🎯","✈️","🎓","💻","🏋️","🎸","🌴"];
 const BILL_ICONS   = ["🏠","🚗","💡","📱","🌐","🏥","🎓","🐕","🛡️","🔌"];
 
-const newMonth = (key, goals=DEF_GOALS, bills=DEF_BILLS, pchecks=DEF_PCHECKS) => ({
+const newMonth = (key, goals=DEF_GOALS, bills=DEF_BILLS, pchecks=DEF_PCHECKS, cards=DEF_CARDS) => ({
   key, locked:false, startingBalance:"",
   paychecks: pchecks.map((label,i)=>({id:i+1,label,amount:"",note:""})),
   commission:{amount:""},
-  amex:{statementBalance:"",paid:false},
-  boa:{statementBalance:"",paid:false},
+  ...Object.fromEntries(cards.map(c=>[c.id,{statementBalance:"",paid:false}])),
   bills: bills.map((b,i)=>({...b,id:i+1,paid:false})),
   goalContributions: Object.fromEntries(goals.map(g=>[g.id,0])),
   directTransactions:[],
   sideIncome:[],
   notes:"",
 });
+
+const cardsPaidTotal = (m, cards) => cards.reduce((s,c)=>s+(m[c.id]?.paid?(parseFloat(m[c.id]?.statementBalance)||0):0),0);
 
 // ── CANVAS CHART RENDERERS ────────────────────────────────────
 function makeCashFlowChart(cats, budgets, actuals, title) {
@@ -478,7 +486,7 @@ function makePieChart(slices, title) {
 import { syncToAppsScript } from './lib/sheets.js';
 
 // Build sheet data (plain arrays + row type tags for formatting)
-function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys,billTemplates}) {
+function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys,billTemplates}) {
   const now  = new Date().toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric'});
   const year = new Date().getFullYear();
   const cur  = n => isNaN(n)||n==null?0:+n;
@@ -491,11 +499,12 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
     const starting=cur(m.startingBalance),paychecks=m.paychecks.reduce((s,p)=>s+cur(p.amount),0),commission=cur(m.commission?.amount);
     const sideInc=(m.sideIncome||[]).reduce((s,t)=>s+cur(t.amount),0);
     const totalIn=starting+paychecks+commission+sideInc;
-    const amex=m.amex?.paid?cur(m.amex?.statementBalance):0,boa=m.boa?.paid?cur(m.boa?.statementBalance):0;
+    const cardAmounts=Object.fromEntries(cards.map(c=>[c.id,m[c.id]?.paid?cur(m[c.id]?.statementBalance):0]));
+    const debt=Object.values(cardAmounts).reduce((s,v)=>s+v,0);
     const bills=m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0),direct=(m.directTransactions||[]).reduce((s,t)=>s+cur(t.amount),0);
     const savings=Object.entries(m.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+cur(v),0);
-    const expenses=amex+boa+bills+direct,balance=totalIn-expenses-savings,debt=amex+boa;
-    return {key,label:monthLabel(key),starting,paychecks,commission,totalIn,amex,boa,bills,direct,savings,expenses,balance,debt,sRate:totalIn>0?Math.round((savings/totalIn)*100):0};
+    const expenses=debt+bills+direct,balance=totalIn-expenses-savings;
+    return {key,label:monthLabel(key),starting,paychecks,commission,totalIn,cardAmounts,bills,direct,savings,expenses,balance,debt,sRate:totalIn>0?Math.round((savings/totalIn)*100):0};
   });
 
   const allIn=rows.reduce((s,r)=>s+r.totalIn,0),allExp=rows.reduce((s,r)=>s+r.expenses,0),allSav=rows.reduce((s,r)=>s+r.savings,0);
@@ -504,7 +513,8 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
   const lastBal=latest?.balance||0,nw=allGT+Math.max(0,lastBal);
   const avgIn=rows.length?allIn/rows.length:0,avgExp=rows.length?allExp/rows.length:0,avgSav=rows.length?allSav/rows.length:0;
   const budBills=(billTemplates||[]).reduce((s,b)=>s+b.amount,0);
-  const budSubs=[...amexSubs,...boaSubs].reduce((s,x)=>s+x.amount,0);
+  const cardSubTotal=id=>(cardSubs[id]||[]).reduce((s,x)=>s+x.amount,0);
+  const budSubs=cards.reduce((s,c)=>s+cardSubTotal(c.id),0);
   const budSavings=goalsConfig.reduce((s,g)=>s+g.monthly,0);
 
   const mk = (t,r=[]) => ({t, r:r.map(String)});
@@ -532,9 +542,9 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
     B(),
     mk('SEC',['Monthly Cash Flow — All Months']),
     mk('H',['Month','Start Bal','Paychecks','Commission','Total In','Cards','Bills','Direct','Saved','Balance','Rate']),
-    ...rows.map(r=>mk('D',[r.label,usd(r.starting),usd(r.paychecks),usd(r.commission),usd(r.totalIn),usd(r.amex),usd(r.bills),usd(r.direct),usd(r.savings),usd(r.balance),`${r.sRate}%`])),
+    ...rows.map(r=>mk('D',[r.label,usd(r.starting),usd(r.paychecks),usd(r.commission),usd(r.totalIn),usd(r.debt),usd(r.bills),usd(r.direct),usd(r.savings),usd(r.balance),`${r.sRate}%`])),
     B(),
-    mk('TOT',['ALL TIME TOTALS','',usd(rows.reduce((s,r)=>s+r.paychecks,0)),usd(rows.reduce((s,r)=>s+r.commission,0)),usd(allIn),usd(rows.reduce((s,r)=>s+r.amex,0)),usd(rows.reduce((s,r)=>s+r.bills,0)),usd(rows.reduce((s,r)=>s+r.direct,0)),usd(allSav),usd(lastBal),''])
+    mk('TOT',['ALL TIME TOTALS','',usd(rows.reduce((s,r)=>s+r.paychecks,0)),usd(rows.reduce((s,r)=>s+r.commission,0)),usd(allIn),usd(rows.reduce((s,r)=>s+r.debt,0)),usd(rows.reduce((s,r)=>s+r.bills,0)),usd(rows.reduce((s,r)=>s+r.direct,0)),usd(allSav),usd(lastBal),''])
   ];
 
   // ── SHEET 2: Income Overview ────────────────────────────────
@@ -553,15 +563,14 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
   ];
 
   // ── SHEET 3: Spending Overview ──────────────────────────────
-  const allSubs=[...amexSubs.map(s=>({...s,card:'Amex'})),...boaSubs.map(s=>({...s,card:'BOA'}))];
+  const allSubs=cards.flatMap(c=>(cardSubs[c.id]||[]).map(s=>({...s,card:c.name})));
   const spd = [
     mk('T',[`${year} — Spending Overview`]),
     mk('S',['Expenses by category  ·  MTD vs Budget  ·  Recurring vs One-Time']),
     B(),
     mk('H',['Category','MTD Actual','Budget/Mo','Difference','YTD Total','Monthly Avg','Type']),
-    ...[ {l:'Amex Card',mtd:latest?.amex||0,bud:budSubs*.65,ytd:rows.reduce((s,r)=>s+r.amex,0),type:'Recurring'},
-         {l:'BOA Card', mtd:latest?.boa||0, bud:budSubs*.35,ytd:rows.reduce((s,r)=>s+r.boa,0), type:'Recurring'},
-         {l:'Fixed Bills',mtd:latest?.bills||0,bud:budBills, ytd:rows.reduce((s,r)=>s+r.bills,0),type:'Recurring'},
+    ...cards.map(c=>({l:`${c.name} Card`,mtd:latest?.cardAmounts?.[c.id]||0,bud:cardSubTotal(c.id),ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0),type:'Recurring'})),
+    ...[ {l:'Fixed Bills',mtd:latest?.bills||0,bud:budBills, ytd:rows.reduce((s,r)=>s+r.bills,0),type:'Recurring'},
          {l:'Direct / One-Time',mtd:latest?.direct||0,bud:0,ytd:rows.reduce((s,r)=>s+r.direct,0),type:'One-Time'},
          {l:'Goal Savings',mtd:latest?.savings||0,bud:budSavings,ytd:rows.reduce((s,r)=>s+r.savings,0),type:'Recurring'},
     ].map(e=>{const diff=e.mtd-e.bud;return mk('D',[e.l,usd(e.mtd),e.bud>0?usd(e.bud):'Variable',e.bud>0?(diff>0?`+${usd(diff)} OVER`:`${usd(Math.abs(diff))} UNDER`):'—',usd(e.ytd),usd(e.ytd/Math.max(rows.length,1)),e.type]);}),
@@ -590,8 +599,7 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
     B(),
     mk('SEC',['Credit Card Debt']),
     mk('H',['Card','This Month Paid','Prev Month','Change','Est. Minimum','Due Date','YTD Paid','Trend']),
-    ...[{c:'American Express',mtd:latest?.amex||0,prev:prev?.amex||0,due:'4th',ytd:rows.reduce((s,r)=>s+r.amex,0)},
-        {c:'Bank of America', mtd:latest?.boa||0, prev:prev?.boa||0, due:'17th',ytd:rows.reduce((s,r)=>s+r.boa,0)}]
+    ...cards.map(c=>({c:c.name,mtd:latest?.cardAmounts?.[c.id]||0,prev:prev?.cardAmounts?.[c.id]||0,due:c.due||'—',ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0)}))
       .map(d=>{const diff=d.mtd-d.prev;return mk('D',[d.c,usd(d.mtd),usd(d.prev),diff===0?'No change':diff>0?`+${usd(diff)}`:`-${usd(Math.abs(diff))}`,usd(Math.max(25,Math.round(d.mtd*0.02))),`${d.due} of month`,usd(d.ytd),diff<=0?'Paying Down ↓':'Growing ↑']);}),
     mk('TOT',['TOTAL DEBT',usd(latest?.debt||0),usd(prev?.debt||0),(latest?.debt||0)<=(prev?.debt||0)?`-${usd((prev?.debt||0)-(latest?.debt||0))} ↓`:`+${usd((latest?.debt||0)-(prev?.debt||0))} ↑`,usd(Math.max(50,Math.round((latest?.debt||0)*0.02))),'',usd(rows.reduce((s,r)=>s+r.debt,0)),(latest?.debt||0)<=(prev?.debt||0)?'Paying Down ↓':'Growing ↑']),
     B(),
@@ -625,8 +633,7 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
     B(),
     mk('SEC',['EXPENSES']),
     mk('H',['Category','MTD Actual','Budget/Mo','Over/Under','YTD Total','% of Income','Type']),
-    ...[{l:'Amex Card',mtd:latest?.amex||0,bud:budSubs*.65,ytd:rows.reduce((s,r)=>s+r.amex,0),type:'Recurring'},
-        {l:'BOA Card', mtd:latest?.boa||0, bud:budSubs*.35,ytd:rows.reduce((s,r)=>s+r.boa,0), type:'Recurring'},
+    ...[...cards.map(c=>({l:`${c.name} Card`,mtd:latest?.cardAmounts?.[c.id]||0,bud:cardSubTotal(c.id),ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0),type:'Recurring'})),
         {l:'Fixed Bills',mtd:latest?.bills||0,bud:budBills,ytd:rows.reduce((s,r)=>s+r.bills,0),type:'Recurring'},
         {l:'Direct / One-Time',mtd:latest?.direct||0,bud:0,ytd:rows.reduce((s,r)=>s+r.direct,0),type:'One-Time'},
     ].map(e=>{const diff=e.mtd-e.bud;return mk('D',[e.l,usd(e.mtd),e.bud>0?usd(e.bud):'Variable',e.bud>0?(diff>0?`+${usd(diff)} OVER`:`${usd(Math.abs(diff))} UNDER`):'—',usd(e.ytd),pct(e.mtd,latest?.totalIn||1),e.type]);}),
@@ -634,8 +641,8 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
     B(),
     mk('SEC',['DEBT']),
     mk('H',['Card','Paid This Month','Paid Last Month','Change','Est. Minimum','Due Date','Trend']),
-    mk('D',['American Express',usd(latest?.amex||0),usd(prev?.amex||0),(latest?.amex||0)<=(prev?.amex||0)?'↓ Down':'↑ Up',usd(Math.max(25,Math.round((latest?.amex||0)*0.02))),'4th of month',(latest?.amex||0)<=(prev?.amex||0)?'Paying Down ↓':'Growing ↑']),
-    mk('D',['Bank of America',usd(latest?.boa||0),usd(prev?.boa||0),(latest?.boa||0)<=(prev?.boa||0)?'↓ Down':'↑ Up',usd(Math.max(25,Math.round((latest?.boa||0)*0.02))),'17th of month',(latest?.boa||0)<=(prev?.boa||0)?'Paying Down ↓':'Growing ↑']),
+    ...cards.map(c=>{const mtd=latest?.cardAmounts?.[c.id]||0,pv=prev?.cardAmounts?.[c.id]||0;
+      return mk('D',[c.name,usd(mtd),usd(pv),mtd<=pv?'↓ Down':'↑ Up',usd(Math.max(25,Math.round(mtd*0.02))),c.due?`${c.due} of month`:'—',mtd<=pv?'Paying Down ↓':'Growing ↑']);}),
     mk('TOT',['TOTAL DEBT',usd(latest?.debt||0),usd(prev?.debt||0),dDiff<=0?`-${usd(Math.abs(dDiff))} ↓`:`+${usd(dDiff)} ↑`,usd(Math.max(50,Math.round((latest?.debt||0)*0.02))),'',dDiff<=0?'Paying Down ↓':'Growing ↑']),
     B(),
     ...(() => {
@@ -663,7 +670,7 @@ function buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,b
 }
 
 // ── BUILD DASHBOARD (for clipboard / CSV — raw numbers + SPARKLINE graphs) ──
-function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, boaSubs, sortedKeys, billTemplates}) {
+function buildDashboard({months, goalSaved, goalTargets, goalsConfig, cards, cardSubs, sortedKeys, billTemplates}) {
   const cur = n => isNaN(n)||n==null?0:+n;
   const r2  = n => Math.round(cur(n)*100)/100;
   const pct = (a,b) => b>0?Math.round((a/b)*100):0;
@@ -676,11 +683,12 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
     const starting=cur(m.startingBalance), paychecks=m.paychecks.reduce((s,p)=>s+cur(p.amount),0), commission=cur(m.commission?.amount);
     const sideInc=(m.sideIncome||[]).reduce((s,t)=>s+cur(t.amount),0);
     const totalIn=starting+paychecks+commission+sideInc;
-    const amex=m.amex?.paid?cur(m.amex?.statementBalance):0, boa=m.boa?.paid?cur(m.boa?.statementBalance):0;
+    const cardAmounts=Object.fromEntries(cards.map(c=>[c.id,r2(m[c.id]?.paid?cur(m[c.id]?.statementBalance):0)]));
+    const debt=Object.values(cardAmounts).reduce((s,v)=>s+v,0);
     const bills=m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0), direct=(m.directTransactions||[]).reduce((s,t)=>s+cur(t.amount),0);
     const savings=Object.entries(m.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+cur(v),0);
-    const expenses=amex+boa+bills+direct, balance=totalIn-expenses-savings, debt=amex+boa;
-    return {key,label:monthLabel(key),starting:r2(starting),paychecks:r2(paychecks),commission:r2(commission),totalIn:r2(totalIn),amex:r2(amex),boa:r2(boa),bills:r2(bills),direct:r2(direct),savings:r2(savings),expenses:r2(expenses),balance:r2(balance),debt:r2(debt),sRate:pct(savings,totalIn)};
+    const expenses=debt+bills+direct, balance=totalIn-expenses-savings;
+    return {key,label:monthLabel(key),starting:r2(starting),paychecks:r2(paychecks),commission:r2(commission),totalIn:r2(totalIn),cardAmounts,bills:r2(bills),direct:r2(direct),savings:r2(savings),expenses:r2(expenses),balance:r2(balance),debt:r2(debt),sRate:pct(savings,totalIn)};
   });
 
   const allIn=r2(mRows.reduce((s,r)=>s+r.totalIn,0)), allExp=r2(mRows.reduce((s,r)=>s+r.expenses,0)), allSav=r2(mRows.reduce((s,r)=>s+r.savings,0));
@@ -689,7 +697,8 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
   const lastBal=r2(latest?.balance||0), nw=r2(allGT+Math.max(0,lastBal));
   const avgIn=mRows.length?r2(allIn/mRows.length):0, avgExp=mRows.length?r2(allExp/mRows.length):0, avgSav=mRows.length?r2(allSav/mRows.length):0;
   const budBills=r2((billTemplates||[]).reduce((s,b)=>s+b.amount,0));
-  const budSubs=r2([...amexSubs,...boaSubs].reduce((s,x)=>s+x.amount,0));
+  const cardSubTotal=id=>(cardSubs[id]||[]).reduce((s,x)=>s+x.amount,0);
+  const budSubs=r2(cards.reduce((s,c)=>s+cardSubTotal(c.id),0));
   const budSavings=r2(goalsConfig.reduce((s,g)=>s+g.monthly,0));
   const budTotal=r2(budBills+budSubs+budSavings);
   const bestMonth=mRows.reduce((b,r)=>r.totalIn>b.totalIn?r:b,mRows[0]||{totalIn:0,label:'--'});
@@ -776,8 +785,7 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
   d.push(pad(['BUDGET vs ACTUAL  |  '+(latest?.label||'This Month')],12));
   d.push(pad(['Category','Budgeted','Actual','Variance','% Used','Status','Budget Usage Bar','','','','',''],12));
   const budgetItems=[
-    {l:'Credit Cards (Amex)',  bud:r2(budSubs*0.65), act:r2(latest?.amex||0)},
-    {l:'Credit Cards (BOA)',   bud:r2(budSubs*0.35), act:r2(latest?.boa||0)},
+    ...cards.map(c=>({l:`Credit Cards (${c.name})`, bud:r2(cardSubTotal(c.id)), act:r2(latest?.cardAmounts?.[c.id]||0)})),
     {l:'Fixed Bills',          bud:budBills,          act:r2(latest?.bills||0)},
     {l:'Goal Savings',         bud:budSavings,        act:r2(latest?.savings||0)},
     {l:'Direct / One-Time',    bud:0,                 act:r2(latest?.direct||0)},
@@ -801,8 +809,7 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
   d.push(pad(['SPENDING BREAKDOWN  |  '+(latest?.label||'This Month')],12));
   d.push(pad(['Category','Amount','% of Total','% of Income','Size Bar','','','Category Comparison','','','',''],12));
   const spendCats=[
-    {l:'Amex Card',    amt:r2(latest?.amex||0),   color:'#3b82f6'},
-    {l:'BOA Card',     amt:r2(latest?.boa||0),     color:'#f59e0b'},
+    ...cards.map(c=>({l:`${c.name} Card`, amt:r2(latest?.cardAmounts?.[c.id]||0), color:c.color})),
     {l:'Fixed Bills',  amt:r2(latest?.bills||0),   color:'#22c55e'},
     {l:'Direct Spend', amt:r2(latest?.direct||0),  color:'#f97316'},
     {l:'Goal Savings', amt:r2(latest?.savings||0), color:'#8b5cf6'},
@@ -848,11 +855,8 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
   // ═══════════════════════════════════════════════════════════
   d.push(pad(['CREDIT CARD TRACKING'],12));
   d.push(pad(['Card','This Month','Last Month','Change','Change %','Direction','Due Date','YTD Paid','Avg Monthly','Monthly Trend','YTD Bar',''],12));
-  const cards=[
-    {c:'American Express',mtd:r2(latest?.amex||0),prev:r2(prev?.amex||0),due:'4th',ytd:r2(mRows.reduce((s,r)=>s+r.amex,0)),trend:mRows.map(r=>r.amex)},
-    {c:'Bank of America', mtd:r2(latest?.boa||0), prev:r2(prev?.boa||0), due:'17th',ytd:r2(mRows.reduce((s,r)=>s+r.boa,0)), trend:mRows.map(r=>r.boa)}
-  ];
-  cards.forEach(cd=>{
+  const cardTrackRows=cards.map(c=>({c:c.name,mtd:r2(latest?.cardAmounts?.[c.id]||0),prev:r2(prev?.cardAmounts?.[c.id]||0),due:c.due||'—',ytd:r2(mRows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0)),trend:mRows.map(r=>r.cardAmounts?.[c.id]||0)}));
+  cardTrackRows.forEach(cd=>{
     const diff=r2(cd.mtd-cd.prev);
     const dir=diff<0?'DECREASING':diff>0?'INCREASING':'STABLE';
     const avg=mRows.length?r2(cd.ytd/mRows.length):0;
@@ -870,7 +874,7 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
   // ═══════════════════════════════════════════════════════════
   d.push(pad(['RECURRING SUBSCRIPTIONS'],12));
   d.push(pad(['Service','Card','Monthly','Annual','% of Sub Budget','Cost Bar','','','','','',''],12));
-  const allSubs=[...amexSubs.map(s=>({...s,card:'Amex'})),...boaSubs.map(s=>({...s,card:'BOA'}))];
+  const allSubs=cards.flatMap(c=>(cardSubs[c.id]||[]).map(s=>({...s,card:c.name})));
   const subColors=['#3b82f6','#8b5cf6','#ec4899','#f59e0b','#06b6d4','#10b981','#f97316','#6366f1','#14b8a6','#ef4444','#84cc16'];
   allSubs.forEach((s,i) => {
     d.push(pad([s.label, s.card, r2(s.amount), r2(s.amount*12), pct(s.amount,budSubs)+'%',
@@ -936,16 +940,16 @@ function buildDashboard({months, goalSaved, goalTargets, goalsConfig, amexSubs, 
 }
 
 // ── EXPORT TO EXCEL / GOOGLE SHEETS ──────────────────────────
-async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amexSubs, boaSubs, sortedKeys, billTemplates, mode='download', appsScriptUrl='', appsScriptSecret=''}) {
+async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, cards, cardSubs, sortedKeys, billTemplates, mode='download', appsScriptUrl='', appsScriptSecret=''}) {
   if (mode === 'clipboard') {
-    const d = buildDashboard({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys,billTemplates});
+    const d = buildDashboard({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys,billTemplates});
     const tsv = d.map(row => row.join('\t')).join('\n');
     await navigator.clipboard.writeText(tsv);
     return;
   }
 
   if (mode === 'csv') {
-    const d = buildDashboard({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys,billTemplates});
+    const d = buildDashboard({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys,billTemplates});
     const csv = d.map(row => row.map(cell => {
       const s = String(cell);
       return '"'+s.replace(/"/g,'""')+'"';
@@ -1010,16 +1014,15 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
     const commission=cur(m.commission?.amount);
     const sideInc   =(m.sideIncome||[]).reduce((s,t)=>s+cur(t.amount),0);
     const totalIn   =starting+paychecks+commission+sideInc;
-    const amex      =m.amex?.paid?cur(m.amex?.statementBalance):0;
-    const boa       =m.boa?.paid?cur(m.boa?.statementBalance):0;
+    const cardAmounts=Object.fromEntries(cards.map(c=>[c.id,m[c.id]?.paid?cur(m[c.id]?.statementBalance):0]));
+    const debt      =Object.values(cardAmounts).reduce((s,v)=>s+v,0);
     const bills     =m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
     const direct    =(m.directTransactions||[]).reduce((s,t)=>s+cur(t.amount),0);
     const savings   =Object.entries(m.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+cur(v),0);
-    const expenses  =amex+boa+bills+direct;
+    const expenses  =debt+bills+direct;
     const balance   =totalIn-expenses-savings;
-    const debt      =amex+boa;
     const sRate     =totalIn>0?Math.round((savings/totalIn)*100):0;
-    return {key,label:monthLabel(key),starting,paychecks,commission,totalIn,amex,boa,bills,direct,savings,expenses,balance,debt,sRate};
+    return {key,label:monthLabel(key),starting,paychecks,commission,totalIn,cardAmounts,bills,direct,savings,expenses,balance,debt,sRate};
   });
 
   const allIn   =rows.reduce((s,r)=>s+r.totalIn,0);
@@ -1034,7 +1037,8 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   const avgExp  =rows.length?allExp/rows.length:0;
   const avgSav  =rows.length?allSav/rows.length:0;
   const budBills=(billTemplates||[]).reduce((s,b)=>s+b.amount,0);
-  const budSubs =[...amexSubs,...boaSubs].reduce((s,x)=>s+x.amount,0);
+  const cardSubTotal=id=>(cardSubs[id]||[]).reduce((s,x)=>s+x.amount,0);
+  const budSubs =cards.reduce((s,c)=>s+cardSubTotal(c.id),0);
   const budSavings=goalsConfig.reduce((s,g)=>s+g.monthly,0);
 
   // ── sheet factory ──
@@ -1101,7 +1105,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
 
   rows.forEach((r,idx)=>{
     const balC=r.balance>=0?GREEN:RED;
-    dataRow(ws1,[r.label,usd(r.starting),usd(r.paychecks),usd(r.commission),usd(r.totalIn),usd(r.amex),usd(r.bills),usd(r.direct),usd(r.savings),usd(r.balance),`${r.sRate}%`],
+    dataRow(ws1,[r.label,usd(r.starting),usd(r.paychecks),usd(r.commission),usd(r.totalIn),usd(r.debt),usd(r.bills),usd(r.direct),usd(r.savings),usd(r.balance),`${r.sRate}%`],
       [DARK,TEAL,GREEN,AMB,GREEN,RED,RED,ORNG,PURP,balC,TEAL],idx);
   });
 
@@ -1120,7 +1124,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
 
   // Totals
   ws1.addRow([]).height=4;
-  totRow(ws1,['ALL TIME TOTALS','',usd(rows.reduce((s,r)=>s+r.paychecks,0)),usd(rows.reduce((s,r)=>s+r.commission,0)),usd(allIn),usd(rows.reduce((s,r)=>s+r.amex,0)),usd(rows.reduce((s,r)=>s+r.bills,0)),usd(rows.reduce((s,r)=>s+r.direct,0)),usd(allSav),usd(lastBal),''],
+  totRow(ws1,['ALL TIME TOTALS','',usd(rows.reduce((s,r)=>s+r.paychecks,0)),usd(rows.reduce((s,r)=>s+r.commission,0)),usd(allIn),usd(rows.reduce((s,r)=>s+r.debt,0)),usd(rows.reduce((s,r)=>s+r.bills,0)),usd(rows.reduce((s,r)=>s+r.direct,0)),usd(allSav),usd(lastBal),''],
     [NAV,DIM,GREEN,AMB,GREEN,RED,RED,ORNG,PURP,lastBal>=0?GREEN:RED,TEAL]);
 
   // ════════════════════════════════════════════════════════
@@ -1188,8 +1192,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   hdrRow(ws3,['Category','MTD Actual','Monthly Budget','Over/Under','$ Diff','YTD Total','Monthly Avg','Type'],
     [DARK,RED,BLUE,GREEN,AMB,PURP,TEAL,DIM]);
   const cats=[
-    {label:'Amex Card',    mtd:latest?.amex||0,   bud:budSubs*.65,   ytd:rows.reduce((s,r)=>s+r.amex,0),   type:'Recurring'},
-    {label:'BOA Card',     mtd:latest?.boa||0,    bud:budSubs*.35,   ytd:rows.reduce((s,r)=>s+r.boa,0),    type:'Recurring'},
+    ...cards.map(c=>({label:`${c.name} Card`, mtd:latest?.cardAmounts?.[c.id]||0, bud:cardSubTotal(c.id), ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0), type:'Recurring'})),
     {label:'Fixed Bills',  mtd:latest?.bills||0,  bud:budBills,      ytd:rows.reduce((s,r)=>s+r.bills,0),  type:'Recurring'},
     {label:'Direct Spend', mtd:latest?.direct||0, bud:0,             ytd:rows.reduce((s,r)=>s+r.direct,0), type:'One-Time'},
     {label:'Goal Savings', mtd:latest?.savings||0,bud:budSavings,    ytd:rows.reduce((s,r)=>s+r.savings,0),type:'Recurring'},
@@ -1220,7 +1223,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   secRow(ws3,'Recurring Subscriptions',8,'FF8B2020');
   hdrRow(ws3,['Service','Card','Monthly Cost','Annual Cost','% of Budget','','',''],
     [DARK,BLUE,RED,RED,AMB,DIM,DIM,DIM]);
-  const allSubs=[...amexSubs.map(s=>({...s,card:'Amex'})),...boaSubs.map(s=>({...s,card:'BOA'}))];
+  const allSubs=cards.flatMap(c=>(cardSubs[c.id]||[]).map(s=>({...s,card:c.name})));
   allSubs.forEach((s,idx)=>{
     dataRow(ws3,[s.label,s.card,usd(s.amount),usd(s.amount*12),pct(s.amount,budSubs),'','',''],
       [DARK,BLUE,RED,RED,AMB,DIM,DIM,DIM],idx);
@@ -1239,10 +1242,8 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   secRow(ws4,'Credit Card Debt Overview',8,'FF7A4A10');
   hdrRow(ws4,['Card','This Month Paid','Prev Month Paid','Change','Est. Minimum','Due Date','YTD Paid','MoM Trend'],
     [DARK,RED,RED,BLUE,AMB,TEAL,PURP,GREEN]);
-  [
-    {label:'American Express',mtd:latest?.amex||0,prev:prev?.amex||0,due:'4th of month',ytd:rows.reduce((s,r)=>s+r.amex,0)},
-    {label:'Bank of America', mtd:latest?.boa||0, prev:prev?.boa||0, due:'17th of month',ytd:rows.reduce((s,r)=>s+r.boa,0)},
-  ].forEach((d,idx)=>{
+  cards.map(c=>({label:c.name,mtd:latest?.cardAmounts?.[c.id]||0,prev:prev?.cardAmounts?.[c.id]||0,due:c.due?`${c.due} of month`:'—',ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0)}))
+  .forEach((d,idx)=>{
     const diff=d.mtd-d.prev, min=Math.max(25,Math.round(d.mtd*0.02));
     dataRow(ws4,[d.label,usd(d.mtd),usd(d.prev),diff===0?'No change':diff>0?`+${usd(diff)}`:`-${usd(Math.abs(diff))}`,usd(min),d.due,usd(d.ytd),trend(d.mtd,d.prev)],
       [DARK,RED,RED,diff>0?RED:GREEN,AMB,TEAL,PURP,diff<=0?GREEN:RED],idx);
@@ -1307,8 +1308,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   hdrRow(ws5,['Category','MTD Actual','Budget/Mo','Over/Under','YTD Total','% of Income','Type'],
     [DARK,RED,BLUE,GREEN,PURP,TEAL,DIM]);
   [
-    {label:'Amex Card',    mtd:latest?.amex||0,   bud:budSubs*.65, ytd:rows.reduce((s,r)=>s+r.amex,0),   type:'Recurring'},
-    {label:'BOA Card',     mtd:latest?.boa||0,    bud:budSubs*.35, ytd:rows.reduce((s,r)=>s+r.boa,0),    type:'Recurring'},
+    ...cards.map(c=>({label:`${c.name} Card`, mtd:latest?.cardAmounts?.[c.id]||0, bud:cardSubTotal(c.id), ytd:rows.reduce((s,r)=>s+(r.cardAmounts?.[c.id]||0),0), type:'Recurring'})),
     {label:'Fixed Bills',  mtd:latest?.bills||0,  bud:budBills,    ytd:rows.reduce((s,r)=>s+r.bills,0),  type:'Recurring'},
     {label:'Direct / One-Time',mtd:latest?.direct||0,bud:0,       ytd:rows.reduce((s,r)=>s+r.direct,0), type:'One-Time'},
   ].forEach((e,idx)=>{
@@ -1325,12 +1325,10 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   secRow(ws5,'DEBT',7,'FF7A4A10');
   hdrRow(ws5,['Card','Paid This Month','Paid Last Month','Change','Est. Min Payment','Due Date','Trend'],
     [DARK,RED,RED,BLUE,AMB,TEAL,GREEN]);
-  [
-    {card:'Amex',mtd:latest?.amex||0,prev:prev?.amex||0,due:'4th'},
-    {card:'BOA', mtd:latest?.boa||0, prev:prev?.boa||0, due:'17th'},
-  ].forEach((d,idx)=>{
+  cards.map(c=>({card:c.name,mtd:latest?.cardAmounts?.[c.id]||0,prev:prev?.cardAmounts?.[c.id]||0,due:c.due||''}))
+  .forEach((d,idx)=>{
     const diff=d.mtd-d.prev;
-    dataRow(ws5,[`${d.card} Credit Card`,usd(d.mtd),usd(d.prev),diff===0?'No change':diff>0?`+${usd(diff)}`:`-${usd(Math.abs(diff))}`,usd(Math.max(25,Math.round(d.mtd*0.02))),`${d.due} of month`,trend(d.mtd,d.prev)],
+    dataRow(ws5,[`${d.card} Credit Card`,usd(d.mtd),usd(d.prev),diff===0?'No change':diff>0?`+${usd(diff)}`:`-${usd(Math.abs(diff))}`,usd(Math.max(25,Math.round(d.mtd*0.02))),d.due?`${d.due} of month`:'—',trend(d.mtd,d.prev)],
       [DARK,RED,RED,diff>0?RED:GREEN,AMB,TEAL,diff<=0?GREEN:RED],idx);
   });
   totRow(ws5,['TOTAL DEBT',usd(totDebt),usd(prevDebt),dDiff===0?'Flat':dDiff>0?`+${usd(dDiff)} more`:`-${usd(Math.abs(dDiff))} less`,usd(Math.max(50,Math.round(totDebt*0.02))),'',dDiff<=0?'Paying Down ↓':'Growing ↑'],
@@ -1372,7 +1370,7 @@ async function exportToSheets({months, goalSaved, goalTargets, goalsConfig, amex
   const filename=`MyBudget_${year}_Report.xlsx`;
 
   if(mode==='sheets'){
-    const content=buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys,billTemplates});
+    const content=buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys,billTemplates});
     await syncToAppsScript(content, appsScriptUrl, appsScriptSecret);
   } else {
     const blob=new Blob([buf],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
@@ -1393,12 +1391,12 @@ export default function App() {
   const [goalTargets, setGoalTargets]   = useState(Object.fromEntries(DEF_GOALS.map(g=>[g.id,g.target])));
   const [currentKey, setCurrentKey]     = useState(todayKey());
   const [loaded, setLoaded]             = useState(false);
-  const [amexSubs, setAmexSubs]         = useState(DEF_AMEX);
-  const [boaSubs, setBoaSubs]           = useState(DEF_BOA);
+  const [cards, setCards]               = useState(DEF_CARDS);
+  const [cardSubs, setCardSubs]         = useState(DEF_CARD_SUBS);
   const [goalsConfig, setGoalsConfig]   = useState(DEF_GOALS);
   const [billTemplates, setBillTemplates] = useState(DEF_BILLS);
   const [paycheckLabels, setPaycheckLabels] = useState(DEF_PCHECKS);
-  const [cardLimits, setCardLimits]     = useState({amex:1000, boa:1000});
+  const [cardLimits, setCardLimits]     = useState({amex:1000, boa:1000, "chase-sapphire-preferred":1000});
   const [appsScriptUrl, setAppsScriptUrl]     = useState("");
   const [appsScriptSecret, setAppsScriptSecret] = useState("");
   const [syncStatus, setSyncStatus]           = useState("idle");
@@ -1415,11 +1413,10 @@ export default function App() {
   useEffect(()=>{
     (async()=>{
       try {
-        const [r1,r2,r3,r4,r5,r6,r7,r8,r9,r10] = await Promise.allSettled([
+        const [r1,r2,r3,r4,r5,r8,r9,r10] = await Promise.allSettled([
           window.storage.get("months_v2"), window.storage.get("goalSaved_v2"),
           window.storage.get("goalTargets_v2"), window.storage.get("currentKey_v2"),
-          window.storage.get("themeMode"), window.storage.get("amexSubs_v1"),
-          window.storage.get("boaSubs_v1"), window.storage.get("goalsConfig_v1"),
+          window.storage.get("themeMode"), window.storage.get("goalsConfig_v1"),
           window.storage.get("billTemplates_v1"), window.storage.get("paycheckLabels_v1"),
         ]);
         const rCL = await window.storage.get("cardLimits_v1");
@@ -1429,11 +1426,23 @@ export default function App() {
         if (r3.status==="fulfilled"&&r3.value) setGoalTargets(JSON.parse(r3.value.value));
         if (r4.status==="fulfilled"&&r4.value) setCurrentKey(r4.value.value);
         if (r5.status==="fulfilled"&&r5.value) setThemeMode(r5.value.value);
-        if (r6.status==="fulfilled"&&r6.value) setAmexSubs(JSON.parse(r6.value.value));
-        if (r7.status==="fulfilled"&&r7.value) setBoaSubs(JSON.parse(r7.value.value));
         if (r8.status==="fulfilled"&&r8.value) setGoalsConfig(JSON.parse(r8.value.value));
         if (r9.status==="fulfilled"&&r9.value) setBillTemplates(JSON.parse(r9.value.value));
         if (r10.status==="fulfilled"&&r10.value) setPaycheckLabels(JSON.parse(r10.value.value));
+
+        const rCards = await window.storage.get("cards_v1");
+        const rCardSubs = await window.storage.get("cardSubs_v1");
+        if (rCards?.value) {
+          try { setCards(JSON.parse(rCards.value)); } catch(_){}
+          if (rCardSubs?.value) { try { setCardSubs(JSON.parse(rCardSubs.value)); } catch(_){} }
+        } else {
+          // Migrate from the old amex/boa-only storage shape
+          const [rA,rB] = await Promise.allSettled([window.storage.get("amexSubs_v1"), window.storage.get("boaSubs_v1")]);
+          const migrated = {...DEF_CARD_SUBS};
+          if (rA.status==="fulfilled"&&rA.value) { try { migrated.amex = JSON.parse(rA.value.value); } catch(_){} }
+          if (rB.status==="fulfilled"&&rB.value) { try { migrated.boa = JSON.parse(rB.value.value); } catch(_){} }
+          setCardSubs(migrated);
+        }
         const r11=await window.storage.get("appsScriptUrl");    if(r11?.value) setAppsScriptUrl(r11.value);
         const r12=await window.storage.get("appsScriptSecret");
         if(r12?.value) setAppsScriptSecret(r12.value);
@@ -1452,8 +1461,8 @@ export default function App() {
         await window.storage.set("goalTargets_v2", JSON.stringify(goalTargets));
         await window.storage.set("currentKey_v2", currentKey);
         await window.storage.set("themeMode", themeMode);
-        await window.storage.set("amexSubs_v1", JSON.stringify(amexSubs));
-        await window.storage.set("boaSubs_v1", JSON.stringify(boaSubs));
+        await window.storage.set("cards_v1", JSON.stringify(cards));
+        await window.storage.set("cardSubs_v1", JSON.stringify(cardSubs));
         await window.storage.set("goalsConfig_v1", JSON.stringify(goalsConfig));
         await window.storage.set("billTemplates_v1", JSON.stringify(billTemplates));
         await window.storage.set("paycheckLabels_v1", JSON.stringify(paycheckLabels));
@@ -1462,30 +1471,29 @@ export default function App() {
         await window.storage.set("appsScriptSecret", appsScriptSecret);
       } catch(_){}
     })();
-  },[months,goalSaved,goalTargets,currentKey,themeMode,amexSubs,boaSubs,goalsConfig,billTemplates,paycheckLabels,cardLimits,appsScriptUrl,appsScriptSecret,loaded]);
+  },[months,goalSaved,goalTargets,currentKey,themeMode,cards,cardSubs,goalsConfig,billTemplates,paycheckLabels,cardLimits,appsScriptUrl,appsScriptSecret,loaded]);
 
-  const curMonth = months[currentKey] || newMonth(currentKey);
+  const curMonth = months[currentKey] || newMonth(currentKey,goalsConfig,billTemplates,paycheckLabels,cards);
   const setCurMonth = useCallback((fn)=>{
     setMonths(prev=>{
-      const cur = prev[currentKey]||newMonth(currentKey);
+      const cur = prev[currentKey]||newMonth(currentKey,goalsConfig,billTemplates,paycheckLabels,cards);
       return {...prev, [currentKey]: typeof fn==="function"?fn(cur):fn};
     });
-  },[currentKey]);
+  },[currentKey,goalsConfig,billTemplates,paycheckLabels,cards]);
 
   const startNewMonth = () => {
-    const cur = months[currentKey]||newMonth(currentKey);
+    const cur = months[currentKey]||newMonth(currentKey,goalsConfig,billTemplates,paycheckLabels,cards);
     const sideIncomeTotal = (cur.sideIncome||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
     const totalIn   = cur.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0)+(parseFloat(cur.commission?.amount)||0)+(parseFloat(cur.startingBalance)||0)+sideIncomeTotal;
-    const amexBal   = cur.amex?.paid?(parseFloat(cur.amex?.statementBalance)||0):0;
-    const boaBal    = cur.boa?.paid?(parseFloat(cur.boa?.statementBalance)||0):0;
+    const cardsBal  = cardsPaidTotal(cur, cards);
     const fixedOut  = cur.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
     const directOut = (cur.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
     const goalOut   = Object.entries(cur.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
-    const leftover  = Math.max(0, totalIn-amexBal-boaBal-fixedOut-directOut-goalOut);
+    const leftover  = Math.max(0, totalIn-cardsBal-fixedOut-directOut-goalOut);
     setMonths(prev=>({...prev,[currentKey]:{...cur,locked:true}}));
     const [y,m] = currentKey.split("-").map(Number);
     const next = m===12?`${y+1}-01`:`${y}-${String(m+1).padStart(2,"0")}`;
-    setMonths(prev=>({...prev,[next]:{...(prev[next]||newMonth(next,goalsConfig,billTemplates,paycheckLabels)), startingBalance:leftover>0?String(Math.round(leftover)):""}}));
+    setMonths(prev=>({...prev,[next]:{...(prev[next]||newMonth(next,goalsConfig,billTemplates,paycheckLabels,cards)), startingBalance:leftover>0?String(Math.round(leftover)):""}}));
     setCurrentKey(next); setTab("home");
   };
 
@@ -1512,7 +1520,7 @@ export default function App() {
       try{
         setSyncStatus('syncing');
         const sKeys=Object.keys(months).sort().reverse();
-        const content=buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys:sKeys,billTemplates});
+        const content=buildSheetsContent({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys:sKeys,billTemplates});
         await syncToAppsScript(content, appsScriptUrl, appsScriptSecret);
         setSyncStatus('synced'); setLastSync(new Date());
       }catch(e){ setSyncStatus('error'); setSyncError(e.message||"Unknown error"); }
@@ -1552,11 +1560,11 @@ export default function App() {
   };
 
   const screens = {
-    home:      <HomeScreen month={curMonth} setMonth={setCurMonth} goalSaved={goalSaved} goalTargets={goalTargets} goalsConfig={goalsConfig} onNewMonth={startNewMonth} currentKey={currentKey} months={months} sortedKeys={sortedKeys} isCurrentMonth={isCurrentMonth} onExport={async(mode)=>{await exportToSheets({months,goalSaved,goalTargets,goalsConfig,amexSubs,boaSubs,sortedKeys,billTemplates,mode,appsScriptUrl,appsScriptSecret});}} appsScriptUrl={appsScriptUrl} />,
-    paychecks: <PaychecksScreen month={curMonth} setMonth={setCurMonth} goalsConfig={goalsConfig} billTemplates={billTemplates} />,
-    cards:     <CardsScreen month={curMonth} setMonth={setCurMonth} amexSubs={amexSubs} boaSubs={boaSubs} cardLimits={cardLimits} />,
-    goals:     <GoalsScreen goalSaved={goalSaved} setGoalSaved={setGoalSaved} goalTargets={goalTargets} setGoalTargets={setGoalTargets} onContribute={addContrib} currentMonth={curMonth} month={curMonth} setMonth={setCurMonth} goalsConfig={goalsConfig} />,
-    settings:  <SettingsScreen themeMode={themeMode} setThemeMode={setThemeMode} amexSubs={amexSubs} setAmexSubs={setAmexSubs} boaSubs={boaSubs} setBoaSubs={setBoaSubs} goalsConfig={goalsConfig} setGoalsConfig={setGoalsConfig} goalSaved={goalSaved} setGoalSaved={setGoalSaved} goalTargets={goalTargets} setGoalTargets={setGoalTargets} billTemplates={billTemplates} setBillTemplates={handleSaveBillTemplates} setBillTemplatesRaw={setBillTemplates} paycheckLabels={paycheckLabels} setPaycheckLabels={setPaycheckLabels} cardLimits={cardLimits} setCardLimits={setCardLimits} months={months} setMonths={setMonths} appsScriptUrl={appsScriptUrl} setAppsScriptUrl={setAppsScriptUrl} appsScriptSecret={appsScriptSecret} setAppsScriptSecret={setAppsScriptSecret} onDisconnect={()=>{setAppsScriptUrl("");setAppsScriptSecret("");}} syncStatus={syncStatus} lastSync={lastSync} syncError={syncError}/>,
+    home:      <HomeScreen month={curMonth} setMonth={setCurMonth} goalSaved={goalSaved} goalTargets={goalTargets} goalsConfig={goalsConfig} onNewMonth={startNewMonth} currentKey={currentKey} months={months} sortedKeys={sortedKeys} isCurrentMonth={isCurrentMonth} onExport={async(mode)=>{await exportToSheets({months,goalSaved,goalTargets,goalsConfig,cards,cardSubs,sortedKeys,billTemplates,mode,appsScriptUrl,appsScriptSecret});}} appsScriptUrl={appsScriptUrl} cards={cards} />,
+    paychecks: <PaychecksScreen month={curMonth} setMonth={setCurMonth} goalsConfig={goalsConfig} billTemplates={billTemplates} cards={cards} />,
+    cards:     <CardsScreen month={curMonth} setMonth={setCurMonth} cards={cards} cardSubs={cardSubs} cardLimits={cardLimits} />,
+    goals:     <GoalsScreen goalSaved={goalSaved} setGoalSaved={setGoalSaved} goalTargets={goalTargets} setGoalTargets={setGoalTargets} onContribute={addContrib} currentMonth={curMonth} month={curMonth} setMonth={setCurMonth} goalsConfig={goalsConfig} cards={cards} />,
+    settings:  <SettingsScreen themeMode={themeMode} setThemeMode={setThemeMode} cards={cards} setCards={setCards} cardSubs={cardSubs} setCardSubs={setCardSubs} goalsConfig={goalsConfig} setGoalsConfig={setGoalsConfig} goalSaved={goalSaved} setGoalSaved={setGoalSaved} goalTargets={goalTargets} setGoalTargets={setGoalTargets} billTemplates={billTemplates} setBillTemplates={handleSaveBillTemplates} setBillTemplatesRaw={setBillTemplates} paycheckLabels={paycheckLabels} setPaycheckLabels={setPaycheckLabels} cardLimits={cardLimits} setCardLimits={setCardLimits} months={months} setMonths={setMonths} appsScriptUrl={appsScriptUrl} setAppsScriptUrl={setAppsScriptUrl} appsScriptSecret={appsScriptSecret} setAppsScriptSecret={setAppsScriptSecret} onDisconnect={()=>{setAppsScriptUrl("");setAppsScriptSecret("");}} syncStatus={syncStatus} lastSync={lastSync} syncError={syncError}/>,
   };
 
   return (
@@ -1608,7 +1616,7 @@ export default function App() {
 }
 
 // ── HOME SCREEN ───────────────────────────────────────────────
-function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNewMonth, currentKey, months, sortedKeys, isCurrentMonth, onExport, appsScriptUrl}) {
+function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNewMonth, currentKey, months, sortedKeys, isCurrentMonth, onExport, appsScriptUrl, cards}) {
   const [exporting, setExporting] = useState(null);
   const [copied, setCopied] = useState(false);
   const [confirmNew, setConfirmNew] = useState(false);
@@ -1623,28 +1631,25 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
 
   const sideIncomeTotal = (month.sideIncome||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const totalIn   = month.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0)+(parseFloat(month.commission?.amount)||0)+(parseFloat(month.startingBalance)||0)+sideIncomeTotal;
-  const amexBal   = month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0;
-  const boaBal    = month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0;
+  const cardsBal  = cardsPaidTotal(month, cards);
   const fixedOut  = month.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
   const directOut = (month.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const goalOut   = Object.entries(month.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
-  const spent     = amexBal+boaBal+fixedOut+directOut;
+  const spent     = cardsBal+fixedOut+directOut;
   const leftover  = totalIn - spent - goalOut;
-  const allPaid   = month.bills.every(b=>b.paid)&&month.amex?.paid&&month.boa?.paid;
+  const allPaid   = month.bills.every(b=>b.paid)&&cards.every(c=>month[c.id]?.paid);
   const totalGs   = Object.values(goalSaved).reduce((s,v)=>s+v,0);
   const pendingBills = month.bills.filter(b=>!b.paid).reduce((s,b)=>s+b.amount,0)
-    + (!month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0)
-    + (!month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0);
+    + cards.reduce((s,c)=>s+(!month[c.id]?.paid?(parseFloat(month[c.id]?.statementBalance)||0):0),0);
 
   const totalEarned  = Object.values(months).reduce((s,m)=>s+m.paychecks.reduce((ps,p)=>ps+(parseFloat(p.amount)||0),0)+(parseFloat(m.commission?.amount)||0)+(m.sideIncome||[]).reduce((ss,t)=>ss+(parseFloat(t.amount)||0),0),0);
-  const totalSpent   = Object.values(months).reduce((s,m)=>s+(m.amex?.paid?(parseFloat(m.amex?.statementBalance)||0):0)+(m.boa?.paid?(parseFloat(m.boa?.statementBalance)||0):0)+m.bills.filter(b=>b.paid).reduce((bs,b)=>bs+b.amount,0)+(m.directTransactions||[]).reduce((ts,t)=>ts+(parseFloat(t.amount)||0),0),0);
-  const totalSaved   = Object.values(goalSaved).reduce((s,v)=>s+v,0);
+  const totalSpent   = Object.values(months).reduce((s,m)=>s+cardsPaidTotal(m, cards)+m.bills.filter(b=>b.paid).reduce((bs,b)=>bs+b.amount,0)+(m.directTransactions||[]).reduce((ts,t)=>ts+(parseFloat(t.amount)||0),0),0);
+  const totalSaved   = Object.entries(goalSaved).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
   const netWorth     = totalGs + Math.max(0, leftover);
   const savingsRate  = totalIn > 0 ? Math.round((goalOut / totalIn) * 100) : 0;
 
   const spendCategories = [
-    {label:"Amex Card",     amount:amexBal,   icon:"💳", color:"#5B8FFF"},
-    {label:"BOA Card",      amount:boaBal,    icon:"🏦", color:"#F59E0B"},
+    ...cards.map(c=>({label:`${c.name} Card`, amount: month[c.id]?.paid?(parseFloat(month[c.id]?.statementBalance)||0):0, icon:c.icon, color:c.color})),
     {label:"Fixed Bills",   amount:fixedOut,  icon:"🏠", color:"#34C759"},
     {label:"Direct Spend",  amount:directOut, icon:"🏧", color:"#FF9F0A"},
     {label:"Goals",         amount:goalOut,   icon:"🎯", color:"#BF5AF2"},
@@ -1762,7 +1767,7 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
           <div style={{display:"flex", justifyContent:"space-between", alignItems:"flex-start", marginBottom:16}}>
             <div>
               <div style={{fontFamily:"var(--mono)", color:T.muted, fontSize:9, fontWeight:600, letterSpacing:"0.12em", textTransform:"uppercase"}}>All Goals Total</div>
-              <div style={{fontFamily:"var(--mono)", color:T.purple, fontSize:26, fontWeight:700}}>{fmt(totalGs)}</div>
+              <div style={{fontFamily:"var(--mono)", color:T.purple, fontSize:26, fontWeight:700}}>{fmt(totalSaved)}</div>
             </div>
             <div style={{textAlign:"right"}}>
               <div style={{fontFamily:"var(--mono)", color:T.muted, fontSize:9, fontWeight:600, letterSpacing:"0.12em", textTransform:"uppercase"}}>Bills Status</div>
@@ -1849,7 +1854,7 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
                   </div>
                 ))}
               </div>
-              <CashFlowChart months={months} sortedKeys={sortedKeys}/>
+              <CashFlowChart months={months} sortedKeys={sortedKeys} cards={cards}/>
             </div>
           </Card>
         </>
@@ -1861,7 +1866,7 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
         const lastYearKey = `${cy-1}-${String(cm).padStart(2,"0")}`;
         const ly = months[lastYearKey];
         const mInc = m => m.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0)+(parseFloat(m.commission?.amount)||0)+(parseFloat(m.startingBalance)||0)+(m.sideIncome||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
-        const mExp = m => (m.amex?.paid?(parseFloat(m.amex?.statementBalance)||0):0)+(m.boa?.paid?(parseFloat(m.boa?.statementBalance)||0):0)+m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0)+(m.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
+        const mExp = m => cardsPaidTotal(m, cards)+m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0)+(m.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
         const mSav = m => Object.entries(m.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
         const hasLY = ly && mInc(ly) > 0;
         return (
@@ -2001,11 +2006,11 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
             ) : sortedKeys.map((key,idx)=>{
               const m=months[key];
               const inc=m.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0)+(parseFloat(m.commission?.amount)||0)+(parseFloat(m.startingBalance)||0)+(m.sideIncome||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
-              const cards=(m.amex?.paid?(parseFloat(m.amex?.statementBalance)||0):0)+(m.boa?.paid?(parseFloat(m.boa?.statementBalance)||0):0);
+              const cardsAmt=cardsPaidTotal(m, cards);
               const bills=m.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
               const direct=(m.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
               const gc=Object.values(m.goalContributions||{}).reduce((s,v)=>s+v,0);
-              const net=inc-cards-bills-direct-gc;
+              const net=inc-cardsAmt-bills-direct-gc;
               const isCur=key===currentKey;
               const open=expanded===key;
               return (
@@ -2026,7 +2031,7 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
                   </div>
                   {open&&inc>0&&(
                     <div style={{padding:"0 16px 14px", display:"grid", gridTemplateColumns:"1fr 1fr", gap:8}}>
-                      {[["💰 Income",inc,T.green],["💳 Cards",cards,"#5B8FFF"],["🏠 Bills",bills,T.teal],["🏧 Direct",direct,T.orange],["🎯 Goals",gc,T.purple],["💵 Net",net,net>=0?T.green:T.red]].map(([l,v,c])=>(
+                      {[["💰 Income",inc,T.green],["💳 Cards",cardsAmt,"#5B8FFF"],["🏠 Bills",bills,T.teal],["🏧 Direct",direct,T.orange],["🎯 Goals",gc,T.purple],["💵 Net",net,net>=0?T.green:T.red]].map(([l,v,c])=>(
                         <div key={l} style={{background:T.inBg, borderRadius:10, padding:"8px 10px"}}>
                           <div style={{fontFamily:"var(--mono)", color:T.muted, fontSize:9, fontWeight:600, letterSpacing:"0.1em", textTransform:"uppercase"}}>{l}</div>
                           <div style={{fontFamily:"var(--mono)", color:c, fontSize:14, fontWeight:700}}>{fmt(v)}</div>
@@ -2045,26 +2050,24 @@ function HomeScreen({month, setMonth, goalSaved, goalTargets, goalsConfig, onNew
 }
 
 // ── PAYCHECKS SCREEN ──────────────────────────────────────────
-function PaychecksScreen({month, setMonth, goalsConfig=[], billTemplates=[]}) {
+function PaychecksScreen({month, setMonth, goalsConfig=[], billTemplates=[], cards=[]}) {
   const T = useT();
   const upd   = (id,f,v) => setMonth(m=>({...m, paychecks:m.paychecks.map(p=>p.id===id?{...p,[f]:v}:p)}));
   const total = month.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0);
   const comm  = parseFloat(month.commission?.amount)||0;
   const sideIncomeTotal = (month.sideIncome||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const totalIn   = total+comm+(parseFloat(month.startingBalance)||0)+sideIncomeTotal;
-  const amexBal   = month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0;
-  const boaBal    = month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0;
+  const cardsBal  = cardsPaidTotal(month, cards);
   const fixedOut  = month.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
   const directOut = (month.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const goalOut   = Object.entries(month.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
-  const balance   = totalIn-amexBal-boaBal-fixedOut-directOut-goalOut;
+  const balance   = totalIn-cardsBal-fixedOut-directOut-goalOut;
   const balColor  = balance>400?T.green:balance>100?T.yellow:T.red;
 
   // ── Dynamic commission recommendations (#11) ──
   const pendingBillsAmt = month.bills.filter(b=>!b.paid).reduce((s,b)=>s+b.amount,0);
   const goalTargetsSum  = goalsConfig.filter(g=>!g.preTax).reduce((s,g)=>s+(g.monthly||0),0);
-  const unpaidCards     = (!month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0)
-                        + (!month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0);
+  const unpaidCards     = cards.reduce((s,c)=>s+(!month[c.id]?.paid?(parseFloat(month[c.id]?.statementBalance)||0):0),0);
   const commRecs = (() => {
     if (comm<=0) return [];
     let left = comm;
@@ -2223,7 +2226,7 @@ function PaychecksScreen({month, setMonth, goalsConfig=[], billTemplates=[]}) {
 }
 
 // ── CARD ENTRY ────────────────────────────────────────────────
-function CardEntry({ck, emoji, name, color, subs, month, togglePaid, updBal, limit}) {
+function CardEntry({ck, emoji, name, color, subs, month, togglePaid, updBal, limit, due}) {
   const T = useT();
   const LIMIT = limit || 1000;
   const ALERT = LIMIT * 0.75;
@@ -2235,7 +2238,7 @@ function CardEntry({ck, emoji, name, color, subs, month, togglePaid, updBal, lim
   const alertC=isOver?T.red:T.yellow;
   return (
     <>
-      <SLabel>{emoji} {name} — Due {ck==="amex"?"4th":"17th"}</SLabel>
+      <SLabel>{emoji} {name}{due?` — Due ${due}`:""}</SLabel>
       <Card style={{border:`1px solid ${(isWarn||isOver)?`${alertC}44`:T.border}`}}>
         {(isWarn||isOver)&&(
           <div style={{background:`${alertC}18`, borderBottom:`1px solid ${alertC}33`, padding:"10px 16px", display:"flex", alignItems:"center", gap:8}}>
@@ -2261,7 +2264,7 @@ function CardEntry({ck, emoji, name, color, subs, month, togglePaid, updBal, lim
           <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:14}}>
             <div>
               <div style={{color:T.text, fontSize:15, fontWeight:700}}>Statement Balance Due</div>
-              <div style={{color:T.muted, fontSize:12, marginTop:2}}>Due on the {ck==="amex"?"4th":"17th"}</div>
+              {due&&<div style={{color:T.muted, fontSize:12, marginTop:2}}>Due on the {due}</div>}
             </div>
             <div style={{position:"relative", display:"inline-flex", alignItems:"center"}}>
               <span style={{position:"absolute", left:9, color:T.green, fontSize:13, fontWeight:700, pointerEvents:"none"}}>$</span>
@@ -2294,7 +2297,7 @@ function CardEntry({ck, emoji, name, color, subs, month, togglePaid, updBal, lim
 }
 
 // ── CARDS SCREEN ──────────────────────────────────────────────
-function CardsScreen({month, setMonth, amexSubs, boaSubs, cardLimits={amex:1000,boa:1000}}) {
+function CardsScreen({month, setMonth, cards=[], cardSubs={}, cardLimits={}}) {
   const T = useT();
   const togglePaid = k => setMonth(m=>({...m,[k]:{...m[k],paid:!m[k].paid}}));
   const updBal     = (k,v) => setMonth(m=>({...m,[k]:{...m[k],statementBalance:v}}));
@@ -2309,15 +2312,16 @@ function CardsScreen({month, setMonth, amexSubs, boaSubs, cardLimits={amex:1000,
   };
   const removeTx = id => setMonth(m=>({...m, directTransactions:(m.directTransactions||[]).filter(t=>t.id!==id)}));
 
-  const aB=month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0;
-  const bB=month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0;
+  const cardBalances=cards.map(c=>({...c, bal:month[c.id]?.paid?(parseFloat(month[c.id]?.statementBalance)||0):0, paid:month[c.id]?.paid}));
+  const cB=cardBalances.reduce((s,c)=>s+c.bal,0);
   const fT=month.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0);
   const dT=(month.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
 
   return (
     <div>
-      <CardEntry ck="amex" emoji="💳" name="American Express" color="#5B8FFF" subs={amexSubs} month={month} togglePaid={togglePaid} updBal={updBal} limit={cardLimits.amex}/>
-      <CardEntry ck="boa"  emoji="🏦" name="Bank of America"  color="#F59E0B" subs={boaSubs}  month={month} togglePaid={togglePaid} updBal={updBal} limit={cardLimits.boa}/>
+      {cards.map(c=>(
+        <CardEntry key={c.id} ck={c.id} emoji={c.icon} name={c.name} color={c.color} subs={cardSubs[c.id]||[]} month={month} togglePaid={togglePaid} updBal={updBal} limit={cardLimits[c.id]||1000} due={c.due}/>
+      ))}
 
       <SLabel>Fixed Bills</SLabel>
       <Card>
@@ -2378,10 +2382,10 @@ function CardsScreen({month, setMonth, amexSubs, boaSubs, cardLimits={amex:1000,
               <div style={{color:T.sub, fontSize:12, fontWeight:600}}>TOTAL PAID OUT</div>
               <div style={{color:T.muted, fontSize:11, marginTop:2}}>Cards + bills + direct</div>
             </div>
-            <div style={{fontFamily:"var(--mono)", color:T.red, fontSize:22, fontWeight:700}}>{fmt(aB+bB+fT+dT)}</div>
+            <div style={{fontFamily:"var(--mono)", color:T.red, fontSize:22, fontWeight:700}}>{fmt(cB+fT+dT)}</div>
           </div>
-          <div style={{display:"flex", gap:8}}>
-            {[["💳 Amex",aB,"#5B8FFF",month.amex?.paid],["🏦 BOA",bB,T.yellow,month.boa?.paid],["🏠 Bills",fT,T.teal,month.bills.every(b=>b.paid)],["🏧 Direct",dT,T.orange,true]].map(([l,v,c,paid])=>(
+          <div style={{display:"flex", gap:8, flexWrap:"wrap"}}>
+            {[...cardBalances.map(c=>[`${c.icon} ${c.name}`,c.bal,c.color,c.paid]),["🏠 Bills",fT,T.teal,month.bills.every(b=>b.paid)],["🏧 Direct",dT,T.orange,true]].map(([l,v,c,paid])=>(
               <div key={l} style={{flex:1, background:T.inBg, borderRadius:10, padding:"8px 6px"}}>
                 <div style={{color:T.muted, fontSize:9, fontWeight:600}}>{l}</div>
                 <div style={{color:paid?c:T.muted, fontSize:12, fontWeight:800}}>{v>0?fmt(v):"—"}</div>
@@ -2510,7 +2514,7 @@ function GCard({g, goalSaved, setGoalSaved, goalTargets, setGoalTargets, onContr
 }
 
 // ── GOALS SCREEN ──────────────────────────────────────────────
-function GoalsScreen({goalSaved, setGoalSaved, goalTargets, setGoalTargets, onContribute, currentMonth, month, setMonth, goalsConfig}) {
+function GoalsScreen({goalSaved, setGoalSaved, goalTargets, setGoalTargets, onContribute, currentMonth, month, setMonth, goalsConfig, cards=[]}) {
   const T = useT();
   const [camaroOpen, setCamaroOpen] = useState(false);
   const [camaroGoal, setCamaroGoal] = useState(10000);
@@ -2518,13 +2522,12 @@ function GoalsScreen({goalSaved, setGoalSaved, goalTargets, setGoalTargets, onCo
   const [saveAmt,    setSaveAmt]    = useState("");
   const [savedFlash, setSavedFlash] = useState(false);
 
-  const totalSaved  = Object.values(goalSaved).reduce((s,v)=>s+v,0);
-  const totalTarget = Object.values(goalTargets).reduce((s,v)=>s+v,0);
+  const totalSaved  = Object.entries(goalSaved).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
+  const totalTarget = Object.entries(goalTargets).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
 
   const appPaycheck   = month.paychecks.reduce((s,p)=>s+(parseFloat(p.amount)||0),0);
   const appCommission = parseFloat(month.commission?.amount)||0;
-  const appExpenses   = (month.amex?.paid?(parseFloat(month.amex?.statementBalance)||0):0)
-                      + (month.boa?.paid?(parseFloat(month.boa?.statementBalance)||0):0)
+  const appExpenses   = cardsPaidTotal(month, cards)
                       + month.bills.filter(b=>b.paid).reduce((s,b)=>s+b.amount,0)
                       + (month.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const camaroG     = goalsConfig.find(g=>g.label?.toLowerCase().includes('camaro'));
@@ -2728,21 +2731,43 @@ function EditPayScreen({onBack, paycheckLabels, setPaycheckLabels}) {
 }
 
 // ── EDIT CARDS SCREEN ─────────────────────────────────────────
-function EditCardsScreen({onBack, amexSubs, setAmexSubs, boaSubs, setBoaSubs, billTemplates, setBillTemplates, cardLimits={amex:1000,boa:1000}, setCardLimits}) {
+function EditCardsScreen({onBack, cards, setCards, cardSubs, setCardSubs, billTemplates, setBillTemplates, cardLimits={}, setCardLimits}) {
   const T = useT();
-  const [aList, setAList] = useState(amexSubs.map(s=>({...s})));
-  const [bList, setBList] = useState(boaSubs.map(s=>({...s})));
+  const [cardList, setCardList] = useState(cards.map(c=>({...c})));
+  const [subsByCard, setSubsByCard] = useState(()=>Object.fromEntries(cards.map(c=>[c.id,(cardSubs[c.id]||[]).map(s=>({...s}))])));
   const [bills, setBills] = useState(billTemplates.map(b=>({...b})));
-  const [limits, setLimits] = useState({amex:cardLimits.amex||1000, boa:cardLimits.boa||1000});
-  const [newA, setNewA]   = useState({label:"",amount:""});
-  const [newB, setNewB]   = useState({label:"",amount:""});
+  const [limits, setLimits] = useState(()=>Object.fromEntries(cards.map(c=>[c.id,cardLimits[c.id]||1000])));
+  const [newSub, setNewSub] = useState({});
+  const [newCard, setNewCard] = useState({name:"", due:""});
   const [newBill, setNewBill] = useState({label:"",due:"Monthly",amount:"",icon:"🏠"});
 
   const save = () => {
-    setAmexSubs(aList); setBoaSubs(bList); setBillTemplates(bills);
-    if(setCardLimits) setCardLimits({amex:parseFloat(limits.amex)||1000, boa:parseFloat(limits.boa)||1000});
+    setCards(cardList);
+    setCardSubs(Object.fromEntries(cardList.map(c=>[c.id, subsByCard[c.id]||[]])));
+    setBillTemplates(bills);
+    if(setCardLimits) setCardLimits(Object.fromEntries(cardList.map(c=>[c.id, parseFloat(limits[c.id])||1000])));
     onBack();
   };
+
+  const addCard = () => {
+    const name = newCard.name.trim();
+    if (!name) return;
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/(^-|-$)/g,'') || 'card';
+    let id = slug, n = 2;
+    while (cardList.some(c=>c.id===id)) id = `${slug}-${n++}`;
+    const used = cardList.length;
+    const card = {id, name, icon:CARD_ICONS[used%CARD_ICONS.length], color:CARD_COLORS[used%CARD_COLORS.length], due:newCard.due.trim()};
+    setCardList(l=>[...l,card]);
+    setSubsByCard(s=>({...s,[id]:[]}));
+    setLimits(s=>({...s,[id]:1000}));
+    setNewCard({name:"", due:""});
+  };
+  const removeCard = (id) => {
+    setCardList(l=>l.filter(c=>c.id!==id));
+    setSubsByCard(s=>{const n={...s}; delete n[id]; return n;});
+    setLimits(s=>{const n={...s}; delete n[id]; return n;});
+  };
+  const updCard = (id, field, val) => setCardList(l=>l.map(c=>c.id===id?{...c,[field]:val}:c));
 
   const SubRow = ({item, onUpdate, onRemove, color}) => (
     <div style={{display:"flex", alignItems:"center", gap:8, padding:"9px 16px"}}>
@@ -2772,60 +2797,67 @@ function EditCardsScreen({onBack, amexSubs, setAmexSubs, boaSubs, setBoaSubs, bi
     <div>
       <BackBtn onBack={onBack} label="Back to Settings"/>
 
+      <SLabel>Credit Cards</SLabel>
+      <Card>
+        {cardList.map((c,i,arr)=>(
+          <div key={c.id}>
+            <div style={{display:"flex", alignItems:"center", gap:8, padding:"11px 16px"}}>
+              <span style={{fontSize:18, flexShrink:0}}>{c.icon}</span>
+              <TxtInput value={c.name} onChange={v=>updCard(c.id,"name",v)} placeholder="Card name"/>
+              <input type="text" value={c.due||""} onChange={e=>updCard(c.id,"due",e.target.value)} placeholder="Due (e.g. 4th)"
+                style={{background:T.inBg, border:`1.5px solid ${T.inBorder}`, borderRadius:9, color:T.text, fontSize:13, padding:"7px 8px", width:88, outline:"none", fontFamily:"inherit", flexShrink:0}}/>
+              <div onClick={()=>removeCard(c.id)} style={{color:T.red, fontSize:18, cursor:"pointer", flexShrink:0}}>✕</div>
+            </div>
+            {i<arr.length-1&&<Div/>}
+          </div>
+        ))}
+        {cardList.length===0 && <div style={{padding:"14px 16px", color:T.muted, fontSize:12, textAlign:"center"}}>No cards yet — add one below</div>}
+        <div style={{display:"flex", gap:8, padding:"10px 16px", borderTop:`1px solid ${T.div}`}}>
+          <TxtInput value={newCard.name} onChange={v=>setNewCard(s=>({...s,name:v}))} placeholder="New card name"/>
+          <input type="text" value={newCard.due} onChange={e=>setNewCard(s=>({...s,due:e.target.value}))} placeholder="Due (optional)"
+            style={{background:T.inBg, border:`1.5px solid ${T.inBorder}`, borderRadius:9, color:T.text, fontSize:13, padding:"7px 8px", width:110, outline:"none", fontFamily:"inherit", flexShrink:0}}/>
+          <div onClick={addCard} style={{background:T.accent, borderRadius:9, padding:"7px 11px", cursor:"pointer", color:"#fff", fontWeight:700, fontSize:14, flexShrink:0}}>+</div>
+        </div>
+      </Card>
+
       <SLabel>Credit Limits</SLabel>
       <Card>
-        <div style={{display:"flex", alignItems:"center", gap:8, padding:"11px 16px"}}>
-          <span style={{flex:1, color:T.text, fontSize:14, fontWeight:500}}>💳 American Express</span>
-          <div style={{position:"relative", display:"inline-flex", alignItems:"center", flexShrink:0}}>
-            <span style={{position:"absolute", left:7, color:"#5B8FFF", fontSize:12, fontWeight:700, pointerEvents:"none"}}>$</span>
-            <input type="number" value={limits.amex} onChange={e=>setLimits(s=>({...s,amex:e.target.value}))} placeholder="1000"
-              style={{background:T.inBg, border:`1.5px solid ${T.inBorder}`, borderRadius:9, color:T.text, fontSize:16, fontWeight:700, padding:"7px 8px 7px 18px", width:90, textAlign:"right", outline:"none", fontFamily:"var(--mono)"}}/>
-          </div>
-        </div>
-        <Div/>
-        <div style={{display:"flex", alignItems:"center", gap:8, padding:"11px 16px"}}>
-          <span style={{flex:1, color:T.text, fontSize:14, fontWeight:500}}>🏦 Bank of America</span>
-          <div style={{position:"relative", display:"inline-flex", alignItems:"center", flexShrink:0}}>
-            <span style={{position:"absolute", left:7, color:"#F59E0B", fontSize:12, fontWeight:700, pointerEvents:"none"}}>$</span>
-            <input type="number" value={limits.boa} onChange={e=>setLimits(s=>({...s,boa:e.target.value}))} placeholder="1000"
-              style={{background:T.inBg, border:`1.5px solid ${T.inBorder}`, borderRadius:9, color:T.text, fontSize:16, fontWeight:700, padding:"7px 8px 7px 18px", width:90, textAlign:"right", outline:"none", fontFamily:"var(--mono)"}}/>
-          </div>
-        </div>
-      </Card>
-
-      <SLabel>💳 Amex Subscriptions</SLabel>
-      <Card>
-        {aList.map((s,i,arr)=>(
-          <div key={s.id}>
-            <SubRow item={s} color="#5B8FFF"
-              onUpdate={v=>setAList(l=>l.map((x,j)=>j===i?v:x))}
-              onRemove={()=>setAList(l=>l.filter((_,j)=>j!==i))}/>
+        {cardList.map((c,i,arr)=>(
+          <div key={c.id}>
+            <div style={{display:"flex", alignItems:"center", gap:8, padding:"11px 16px"}}>
+              <span style={{flex:1, color:T.text, fontSize:14, fontWeight:500}}>{c.icon} {c.name}</span>
+              <div style={{position:"relative", display:"inline-flex", alignItems:"center", flexShrink:0}}>
+                <span style={{position:"absolute", left:7, color:c.color, fontSize:12, fontWeight:700, pointerEvents:"none"}}>$</span>
+                <input type="number" value={limits[c.id]??1000} onChange={e=>setLimits(s=>({...s,[c.id]:e.target.value}))} placeholder="1000"
+                  style={{background:T.inBg, border:`1.5px solid ${T.inBorder}`, borderRadius:9, color:T.text, fontSize:16, fontWeight:700, padding:"7px 8px 7px 18px", width:90, textAlign:"right", outline:"none", fontFamily:"var(--mono)"}}/>
+              </div>
+            </div>
             {i<arr.length-1&&<Div/>}
           </div>
         ))}
-        <AddRow state={newA} setState={setNewA} color="#5B8FFF" onAdd={()=>{
-          if(!newA.label.trim()||!newA.amount) return;
-          setAList(l=>[...l,{id:Date.now(),label:newA.label.trim(),amount:parseFloat(newA.amount)||0}]);
-          setNewA({label:"",amount:""});
-        }}/>
       </Card>
 
-      <SLabel>🏦 BOA Subscriptions</SLabel>
-      <Card>
-        {bList.map((s,i,arr)=>(
-          <div key={s.id}>
-            <SubRow item={s} color="#F59E0B"
-              onUpdate={v=>setBList(l=>l.map((x,j)=>j===i?v:x))}
-              onRemove={()=>setBList(l=>l.filter((_,j)=>j!==i))}/>
-            {i<arr.length-1&&<Div/>}
-          </div>
-        ))}
-        <AddRow state={newB} setState={setNewB} color="#F59E0B" onAdd={()=>{
-          if(!newB.label.trim()||!newB.amount) return;
-          setBList(l=>[...l,{id:Date.now(),label:newB.label.trim(),amount:parseFloat(newB.amount)||0}]);
-          setNewB({label:"",amount:""});
-        }}/>
-      </Card>
+      {cardList.map(c=>(
+        <div key={c.id}>
+          <SLabel>{c.icon} {c.name} Subscriptions</SLabel>
+          <Card>
+            {(subsByCard[c.id]||[]).map((s,i,arr)=>(
+              <div key={s.id}>
+                <SubRow item={s} color={c.color}
+                  onUpdate={v=>setSubsByCard(sc=>({...sc,[c.id]:sc[c.id].map((x,j)=>j===i?v:x)}))}
+                  onRemove={()=>setSubsByCard(sc=>({...sc,[c.id]:sc[c.id].filter((_,j)=>j!==i)}))}/>
+                {i<arr.length-1&&<Div/>}
+              </div>
+            ))}
+            <AddRow state={newSub[c.id]||{label:"",amount:""}} setState={fn=>setNewSub(s=>({...s,[c.id]:fn(s[c.id]||{label:"",amount:""})}))} color={c.color} onAdd={()=>{
+              const cur=newSub[c.id]||{label:"",amount:""};
+              if(!cur.label?.trim()||!cur.amount) return;
+              setSubsByCard(sc=>({...sc,[c.id]:[...(sc[c.id]||[]),{id:Date.now(),label:cur.label.trim(),amount:parseFloat(cur.amount)||0}]}));
+              setNewSub(s=>({...s,[c.id]:{label:"",amount:""}}));
+            }}/>
+          </Card>
+        </div>
+      ))}
 
       <SLabel>🏠 Fixed Bills (for new months)</SLabel>
       <Card>
@@ -3071,14 +3103,14 @@ function EditGoalsScreen({onBack, goalsConfig, setGoalsConfig, goalSaved, setGoa
 }
 
 // ── SETTINGS SCREEN ───────────────────────────────────────────
-function SettingsScreen({themeMode, setThemeMode, amexSubs, setAmexSubs, boaSubs, setBoaSubs, goalsConfig, setGoalsConfig, goalSaved, setGoalSaved, goalTargets, setGoalTargets, billTemplates, setBillTemplates, setBillTemplatesRaw, paycheckLabels, setPaycheckLabels, cardLimits, setCardLimits, months, setMonths, appsScriptUrl, setAppsScriptUrl, appsScriptSecret, setAppsScriptSecret, onDisconnect, syncStatus, lastSync, syncError}) {
+function SettingsScreen({themeMode, setThemeMode, cards, setCards, cardSubs, setCardSubs, goalsConfig, setGoalsConfig, goalSaved, setGoalSaved, goalTargets, setGoalTargets, billTemplates, setBillTemplates, setBillTemplatesRaw, paycheckLabels, setPaycheckLabels, cardLimits, setCardLimits, months, setMonths, appsScriptUrl, setAppsScriptUrl, appsScriptSecret, setAppsScriptSecret, onDisconnect, syncStatus, lastSync, syncError}) {
   const T = useT();
   const [view, setView] = useState("main");
   const [importMsg, setImportMsg] = useState("");
   const isDark = themeMode==="dark";
 
   const exportBackup = () => {
-    const backup = {months, goalSaved, goalTargets, goalsConfig, amexSubs, boaSubs, billTemplates, paycheckLabels, cardLimits, _exported:new Date().toISOString()};
+    const backup = {months, goalSaved, goalTargets, goalsConfig, cards, cardSubs, billTemplates, paycheckLabels, cardLimits, _exported:new Date().toISOString()};
     const blob = new Blob([JSON.stringify(backup,null,2)], {type:"application/json"});
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -3099,8 +3131,8 @@ function SettingsScreen({themeMode, setThemeMode, amexSubs, setAmexSubs, boaSubs
         if (d.goalSaved) setGoalSaved(d.goalSaved);
         if (d.goalTargets) setGoalTargets(d.goalTargets);
         if (d.goalsConfig) setGoalsConfig(d.goalsConfig);
-        if (d.amexSubs) setAmexSubs(d.amexSubs);
-        if (d.boaSubs) setBoaSubs(d.boaSubs);
+        if (d.cards) setCards(d.cards);
+        if (d.cardSubs) setCardSubs(d.cardSubs);
         if (d.billTemplates) (setBillTemplatesRaw||setBillTemplates)(d.billTemplates);
         if (d.paycheckLabels) setPaycheckLabels(d.paycheckLabels);
         if (d.cardLimits && setCardLimits) setCardLimits(d.cardLimits);
@@ -3116,7 +3148,7 @@ function SettingsScreen({themeMode, setThemeMode, amexSubs, setAmexSubs, boaSubs
   };
 
   if (view==="pay")   return <EditPayScreen   onBack={()=>setView("main")} paycheckLabels={paycheckLabels} setPaycheckLabels={setPaycheckLabels}/>;
-  if (view==="cards") return <EditCardsScreen onBack={()=>setView("main")} amexSubs={amexSubs} setAmexSubs={setAmexSubs} boaSubs={boaSubs} setBoaSubs={setBoaSubs} billTemplates={billTemplates} setBillTemplates={setBillTemplates} cardLimits={cardLimits} setCardLimits={setCardLimits}/>;
+  if (view==="cards") return <EditCardsScreen onBack={()=>setView("main")} cards={cards} setCards={setCards} cardSubs={cardSubs} setCardSubs={setCardSubs} billTemplates={billTemplates} setBillTemplates={setBillTemplates} cardLimits={cardLimits} setCardLimits={setCardLimits}/>;
   if (view==="goals") return <EditGoalsScreen onBack={()=>setView("main")} goalsConfig={goalsConfig} setGoalsConfig={setGoalsConfig} goalSaved={goalSaved} setGoalSaved={setGoalSaved} goalTargets={goalTargets} setGoalTargets={setGoalTargets} setMonths={setMonths}/>;
 
   return (
@@ -3218,7 +3250,7 @@ function SettingsScreen({themeMode, setThemeMode, amexSubs, setAmexSubs, boaSubs
         <Div/>
         <SRow icon="🎯" label="Goals Tracked" right={<span style={{color:T.accent, fontSize:13, fontWeight:700}}>{goalsConfig.length}</span>}/>
         <Div/>
-        <SRow icon="💳" label="Subscriptions" right={<span style={{color:T.accent, fontSize:13, fontWeight:700}}>{amexSubs.length+boaSubs.length}</span>}/>
+        <SRow icon="💳" label="Subscriptions" right={<span style={{color:T.accent, fontSize:13, fontWeight:700}}>{Object.values(cardSubs).reduce((s,l)=>s+l.length,0)}</span>}/>
         <Div/>
         <SRow icon="🏦" label="Data Storage" right={<span style={{color:T.muted, fontSize:13}}>Local</span>}/>
       </Card>
