@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, createContext, useContext } from "react";
+import { useState, useEffect, useCallback, useMemo, createContext, useContext } from "react";
 // ExcelJS loaded lazily on export
 
 const fmt  = (n) => new Intl.NumberFormat("en-US",{style:"currency",currency:"USD",minimumFractionDigits:2,maximumFractionDigits:2}).format(n||0);
@@ -2069,7 +2069,6 @@ function PaychecksScreen({month, setMonth, goalsConfig=[], billTemplates=[], car
   const directOut = (month.directTransactions||[]).reduce((s,t)=>s+(parseFloat(t.amount)||0),0);
   const goalOut   = Object.entries(month.goalContributions||{}).filter(([id])=>!goalsConfig.find(g=>String(g.id)===id)?.preTax).reduce((s,[,v])=>s+v,0);
   const balance   = totalIn-cardsBal-fixedOut-directOut-goalOut;
-  const balColor  = balance>400?T.green:balance>100?T.yellow:T.red;
 
   // ── Dynamic commission recommendations (#11) ──
   const pendingBillsAmt = month.bills.filter(b=>!b.paid).reduce((s,b)=>s+b.amount,0);
@@ -2203,32 +2202,129 @@ function PaychecksScreen({month, setMonth, goalsConfig=[], billTemplates=[], car
         </div>
       </Card>
 
-      {balance>0&&(
-        <>
-          <SLabel>Recommended From Balance</SLabel>
-          <Card style={{border:`1px solid ${T.accent}33`}}>
-            <div style={{padding:"16px"}}>
-              <div style={{display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:12}}>
-                <div>
-                  <div style={{color:T.accent, fontSize:14, fontWeight:700}}>Based on your actual balance</div>
-                  <div style={{color:T.muted, fontSize:11, marginTop:2}}>What to do with {fmt(balance)} remaining</div>
-                </div>
-                <div style={{color:balColor, fontSize:17, fontWeight:800}}>{fmt(balance)}</div>
-              </div>
-              <div style={{display:"grid", gridTemplateColumns:"1fr 1fr", gap:8}}>
-                {[["💾 Save 20%",balance*0.2,T.green,"Into savings"],["📈 Invest 10%",balance*0.1,T.teal,"Roth IRA"],["🔥 Camaro 10%",balance*0.1,T.red,"Down payment"],["💵 Keep 60%",balance*0.6,T.yellow,"Living expenses"]].map(([l,v,c,s])=>(
-                  <div key={l} style={{background:T.inBg, borderRadius:12, padding:"10px 12px"}}>
-                    <div style={{color:T.muted, fontSize:10, fontWeight:600}}>{l}</div>
-                    <div style={{color:c, fontSize:15, fontWeight:800}}>{fmt(v)}</div>
-                    <div style={{color:T.muted, fontSize:10}}>{s}</div>
-                  </div>
-                ))}
+      <LeftoverSplit balance={Math.max(0, balance)}/>
+    </div>
+  );
+}
+
+// ── LEFTOVER SPLIT ────────────────────────────────────────────
+const SPLIT_GOALS = [
+  {key:"car",    label:"Camaro Fund",        icon:"🔥", color:"#e8542f", note:"$10k down payment"},
+  {key:"house",  label:"House Down Payment", icon:"🏠", color:"#4f8cff", note:"long-term target"},
+  {key:"invest", label:"Investing",          icon:"📈", color:"#3ecf8e", note:"401k / brokerage"},
+  {key:"save",   label:"Savings Buffer",     icon:"🐷", color:"#c9a4ff", note:"liquid, HYSA"},
+];
+// Base split (out of $2,400) — used as the ratio applied to whatever leftover is entered.
+const SPLIT_BASE_TOTAL = 2400;
+const splitPercents = amounts => Object.fromEntries(Object.entries(amounts).map(([k,v])=>[k,v/SPLIT_BASE_TOTAL]));
+const SPLIT_PERCENTS     = splitPercents({car:500, house:800, invest:700, save:400});
+// Aggressive mode: push the Camaro allocation up, pulling from the other three so it still adds to 100%.
+const SPLIT_AGG_PERCENTS = splitPercents({car:900, house:650, invest:550, save:300});
+const SPLIT_CAR_GOAL = 10000;
+
+function LeftoverSplit({balance=0}) {
+  const T = useT();
+  const [leftover, setLeftover]     = useState(balance);
+  const [dirty, setDirty]           = useState(false); // true once the user types a custom leftover
+  const [aggressive, setAggressive] = useState(false);
+  const [carSaved, setCarSaved]     = useState(0);
+
+  // Default the leftover to the real Pay-tab balance until the user edits it themselves.
+  useEffect(() => { if (!dirty) setLeftover(balance); }, [balance, dirty]);
+
+  const percents = aggressive ? SPLIT_AGG_PERCENTS : SPLIT_PERCENTS;
+
+  // Round each goal to whole dollars; the last one absorbs the remainder so the split always sums to the total.
+  const values = useMemo(() => {
+    const out = {};
+    let running = 0;
+    SPLIT_GOALS.forEach((g,i) => {
+      if (i < SPLIT_GOALS.length-1) { out[g.key] = Math.round(leftover*percents[g.key]); running += out[g.key]; }
+      else out[g.key] = Math.round(leftover) - running;
+    });
+    return out;
+  }, [leftover, percents]);
+
+  const carRemaining  = Math.max(0, SPLIT_CAR_GOAL - carSaved);
+  const carMonthly    = values.car;
+  const monthsToGoal  = carMonthly>0 ? Math.ceil(carRemaining/carMonthly) : null;
+  const carPct        = Math.min(100, (carSaved/SPLIT_CAR_GOAL)*100);
+  const etaDate = monthsToGoal>0 && monthsToGoal<=12
+    ? new Date(new Date().setMonth(new Date().getMonth()+monthsToGoal)).toLocaleDateString("en-US",{month:"short",year:"numeric"})
+    : "";
+
+  return (
+    <>
+      <SLabel>🎯 Leftover Split</SLabel>
+      <Card>
+        <div style={{padding:"16px"}}>
+          <div style={{color:T.muted, fontSize:10, fontWeight:600, fontFamily:"var(--mono)", letterSpacing:"0.12em", textTransform:"uppercase"}}>Leftover this month</div>
+          <div style={{display:"flex", alignItems:"baseline", margin:"4px 0"}}>
+            <span style={{fontSize:24, fontWeight:700, color:T.muted, marginRight:2}}>$</span>
+            <input type="number" inputMode="decimal" value={leftover} onChange={e=>{setDirty(true); setLeftover(Math.max(0, Number(e.target.value)||0));}}
+              style={{width:"100%", background:"transparent", border:"none", outline:"none", fontSize:34, fontWeight:700, color:T.text, fontFamily:"var(--mono)"}}/>
+          </div>
+          <div style={{color:T.sub, fontSize:12, fontWeight:500, marginBottom:14}}>{dirty?"auto-split across your 4 goals":"from your current balance · auto-split across your 4 goals"}</div>
+
+          <div onClick={()=>setAggressive(a=>!a)}
+            style={{display:"flex", alignItems:"center", justifyContent:"space-between", gap:12, padding:"10px 12px", marginBottom:16, borderRadius:12, cursor:"pointer",
+              border:`1px solid ${aggressive?"#e8542f55":T.border}`, background:aggressive?"#e8542f14":T.inBg}}>
+            <div style={{display:"flex", alignItems:"center", gap:10}}>
+              <span style={{fontSize:16}}>🔥</span>
+              <div>
+                <div style={{color:T.text, fontSize:13, fontWeight:600}}>Aggressive Camaro mode</div>
+                <div style={{color:T.sub, fontSize:11, marginTop:1}}>{aggressive ? "Prioritizing the car — other goals scaled back" : "Push more toward the car this month"}</div>
               </div>
             </div>
-          </Card>
-        </>
-      )}
-    </div>
+            <div style={{width:34, height:20, borderRadius:999, padding:2, flexShrink:0, boxSizing:"border-box", background:aggressive?"#e8542f":T.border, transition:"background .15s"}}>
+              <div style={{width:16, height:16, borderRadius:"50%", background:"#fff", transform:aggressive?"translateX(14px)":"translateX(0)", transition:"transform .15s"}}/>
+            </div>
+          </div>
+
+          <div style={{display:"flex", height:8, borderRadius:999, overflow:"hidden", background:T.inBg, marginBottom:14}}>
+            {SPLIT_GOALS.map(g=><div key={g.key} style={{width:`${percents[g.key]*100}%`, background:g.color, transition:"width .2s"}}/>)}
+          </div>
+
+          {SPLIT_GOALS.map((g,i,arr)=>(
+            <div key={g.key} style={{display:"flex", alignItems:"center", gap:12, padding:"10px 0", borderBottom:i<arr.length-1?`1px solid ${T.div}`:"none"}}>
+              <div style={{width:32, height:32, borderRadius:8, background:`${g.color}22`, display:"flex", alignItems:"center", justifyContent:"center", fontSize:16, flexShrink:0}}>{g.icon}</div>
+              <div style={{flex:1, minWidth:0}}>
+                <div style={{color:T.text, fontSize:14, fontWeight:500}}>{g.label}</div>
+                <div style={{color:T.muted, fontSize:11, marginTop:1}}>{Math.round(percents[g.key]*100)}% · {g.note}</div>
+              </div>
+              <div style={{background:T.inBg, border:`1px solid ${T.inBorder}`, borderRadius:8, padding:"6px 10px", color:T.text, fontSize:14, fontWeight:600, fontFamily:"var(--mono)"}}>{fmtS(values[g.key])}</div>
+            </div>
+          ))}
+
+          <div style={{marginTop:16, paddingTop:16, borderTop:`1px solid ${T.div}`}}>
+            <div style={{color:T.muted, fontSize:11, fontWeight:600, letterSpacing:0.5, textTransform:"uppercase", marginBottom:10}}>🔥 Camaro goal tracker</div>
+            <div style={{height:6, borderRadius:999, background:T.inBg, overflow:"hidden", marginBottom:14}}>
+              <div style={{height:"100%", width:`${carPct}%`, background:"#e8542f", borderRadius:999, transition:"width .2s"}}/>
+            </div>
+            <div style={{display:"flex", gap:12, marginBottom:12, alignItems:"flex-end"}}>
+              <div style={{flex:1}}>
+                <div style={{color:T.muted, fontSize:11, marginBottom:4}}>Already saved</div>
+                <MInput value={carSaved} onChange={v=>setCarSaved(Math.max(0, Math.min(SPLIT_CAR_GOAL, Number(v)||0)))} sm/>
+              </div>
+              <div style={{flex:1}}>
+                <div style={{color:T.muted, fontSize:11, marginBottom:4}}>Goal</div>
+                <div style={{color:T.text, fontSize:15, fontWeight:600, fontFamily:"var(--mono)"}}>{fmtS(SPLIT_CAR_GOAL)}</div>
+              </div>
+            </div>
+            <div style={{color:T.sub, fontSize:12, lineHeight:1.5}}>
+              {carRemaining===0 ? "Goal reached 🎉"
+                : monthsToGoal===null ? "Set a Camaro allocation above to see your timeline."
+                : <>At <strong style={{color:"#e8542f"}}>{fmtS(carMonthly)}/mo</strong>, you'll hit {fmtS(SPLIT_CAR_GOAL)} in <strong style={{color:T.text}}>{monthsToGoal} month{monthsToGoal===1?"":"s"}</strong>{etaDate&&` (~${etaDate})`}</>}
+            </div>
+          </div>
+
+          <div style={{marginTop:16, textAlign:"center"}}>
+            <span onClick={()=>{setDirty(false); setLeftover(balance); setAggressive(false);}}
+              style={{color:T.muted, fontSize:12, cursor:"pointer", textDecoration:"underline", textUnderlineOffset:2}}>Reset to current balance ({fmtS(balance)})</span>
+          </div>
+        </div>
+      </Card>
+    </>
   );
 }
 
